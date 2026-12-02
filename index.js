@@ -12,6 +12,10 @@ const MALFORMED_SCHEME_ERROR = 'URI scheme is malformed.'
 // Thrown by recomposeAuthority() for a port that is not RFC 3986 *DIGIT, and
 // reported by parse() for a port outside the 0-65535 range.
 const MALFORMED_PORT_ERROR = 'URI port is malformed.'
+// ASCII characters outside the RFC 3986 reg-name set (unreserved, sub-delims
+// and "%" for pct-encoded): C0 controls, space, DEL, and "#/:<>?@[\]^`{|}.
+const FORBIDDEN_DOMAIN_HOST_CHARACTER = /[\0-\x20"#/:<>?@[\\\]^`{|}\x7F]/u
+const NON_ASCII_CHARACTER = /[^\0-\x7F]/u
 
 /**
  * @param {string} scheme
@@ -84,6 +88,25 @@ function resolve (baseURI, relativeURI, options) {
     throw new Error(MALFORMED_SCHEME_ERROR)
   }
   const resolved = resolveComponent(baseParsed, relativeParsed, schemelessOptions, true)
+  const resolvedSchemeHandler = getSchemeHandler((options && options.scheme) || resolved.scheme)
+  const resolvedHost = resolved.host
+  const resolvedHostIsIP = resolvedHost !== undefined && resolvedHost !== '' &&
+    (isIPv4(resolvedHost) || normalizeIPv6(resolvedHost).isIPV6 || normalizeIPv6(resolvedHost).isIPVFuture === true)
+  // Inputs are parsed scheme-neutrally, so delimiters and controls in a domain
+  // host are only detected here, once the final scheme is known. They always
+  // fail closed, including in percent-encoded hosts.
+  if (hasForbiddenDomainHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP)) {
+    throw new Error(HOST_MALFORMED_ERROR)
+  }
+  canonicalizeHost(resolved, options || {}, resolvedSchemeHandler, resolvedHostIsIP)
+  // Percent escapes in an ASCII reg-name are encoded data. The WHATWG hostname
+  // parser can reject them even though fast-uri preserves them safely as RFC
+  // 3986 data. A raw non-ASCII host must still fail closed if conversion fails.
+  const encodedASCIIHost = resolvedHost && resolvedHost.indexOf('%') !== -1 &&
+    !NON_ASCII_CHARACTER.test(resolvedHost)
+  if (resolved.error && !encodedASCIIHost) {
+    throw new Error(resolved.error)
+  }
   schemelessOptions.skipEscape = true
   return serialize(resolved, schemelessOptions)
 }
@@ -367,6 +390,95 @@ function getParseError (parsed, matches) {
 }
 
 /**
+ * @param {string} host
+ * @returns {boolean} whether the host is a bracketed IP literal
+ */
+function isIPLiteral (host) {
+  return host[0] === '[' && host[host.length - 1] === ']'
+}
+
+/**
+ * Convert a Unicode/IDN domain host to the ASCII form the WHATWG URL parser
+ * (and therefore `fetch()`) would use, when the effective scheme uses domain
+ * hosts.
+ *
+ * @param {import('./types/index').URIComponent} parsed
+ * @param {import('./types/index').Options} options
+ * @param {{ domainHost?: boolean, unicodeSupport?: boolean }|undefined} schemeHandler
+ * @param {boolean} isIP
+ * @returns {boolean} whether host conversion failed
+ */
+function canonicalizeHost (parsed, options, schemeHandler, isIP) {
+  if (hasForbiddenDomainHost(parsed, options, schemeHandler, isIP)) {
+    parsed.error = parsed.error || HOST_MALFORMED_ERROR
+    return true
+  }
+
+  if (
+    !options.unicodeSupport &&
+    (!schemeHandler || !schemeHandler.unicodeSupport) &&
+    parsed.host &&
+    (options.domainHost || (schemeHandler && schemeHandler.domainHost)) &&
+    isIP === false &&
+    nonSimpleDomain(parsed.host)
+  ) {
+    let url
+    try {
+      url = new URL('http://' + parsed.host)
+    } catch (e) {
+      parsed.error = parsed.error || "Host's domain name can not be converted to ASCII: " + e
+      return true
+    }
+    // The WHATWG parser must have read the whole input as a host. Anything
+    // else means it found a delimiter fast-uri did not, so its hostname would
+    // describe a different authority.
+    if (!isHostOnlyURL(url)) {
+      parsed.error = parsed.error || HOST_MALFORMED_ERROR
+      return true
+    }
+    parsed.host = url.hostname
+  }
+  return false
+}
+
+/**
+ * Whether a domain host contains an ASCII character that RFC 3986 does not
+ * allow in a reg-name (unreserved, sub-delims, or pct-encoded). Such a host is
+ * rejected instead of being handed to the WHATWG URL parser, which would treat
+ * "@" as a userinfo delimiter (silently dropping the data before it) and strip
+ * TAB, LF, and CR. Non-ASCII characters remain allowed for IDNs.
+ *
+ * @param {import('./types/index').URIComponent} parsed
+ * @param {import('./types/index').Options} options
+ * @param {{ domainHost?: boolean }|undefined} schemeHandler
+ * @param {boolean} isIP
+ * @returns {boolean}
+ */
+function hasForbiddenDomainHost (parsed, options, schemeHandler, isIP) {
+  return Boolean(
+    parsed.host &&
+    isIP === false &&
+    !isIPLiteral(parsed.host) &&
+    (options.domainHost || (schemeHandler && schemeHandler.domainHost)) &&
+    FORBIDDEN_DOMAIN_HOST_CHARACTER.test(parsed.host)
+  )
+}
+
+/**
+ * @param {URL} url
+ * @returns {boolean}
+ */
+function isHostOnlyURL (url) {
+  return url.username === '' &&
+    url.password === '' &&
+    url.port === '' &&
+    url.pathname === '/' &&
+    url.search === '' &&
+    url.hash === '' &&
+    url.hostname !== ''
+}
+
+/**
  * @param {string} uri
  * @param {import('./types/index').Options} [opts]
  * @returns
@@ -506,23 +618,14 @@ function parse (uri, opts) {
     // find scheme handler
     const schemeHandler = getSchemeHandler(options.scheme || parsed.scheme)
 
-    // check if scheme can't handle IRIs
-    if (!options.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport)) {
-      // if host component is a domain name
-      // A malformed IP literal is never handed to the WHATWG URL parser: it is
-      // not a domain name, and some implementations "repair" it into a
-      // different, valid host (e.g. dropping an invalid zone identifier so
-      // "[fe80::1%25eth 0]" becomes "[fe80::1]"), which is exactly the silent
-      // rewrite this rejection is meant to prevent.
-      if (parsed.host && (options.domainHost || (schemeHandler && schemeHandler.domainHost)) && isIP === false && !malformedIPLiteral && nonSimpleDomain(parsed.host)) {
-        // convert Unicode IDN -> ASCII IDN
-        try {
-          parsed.host = URL.domainToASCII(parsed.host.toLowerCase())
-        } catch (e) {
-          parsed.error = parsed.error || "Host's domain name can not be converted to ASCII: " + e
-        }
-      }
-      // convert IRI -> URI
+    // convert Unicode IDN -> ASCII IDN when the effective scheme uses domain hosts
+    // A malformed IP literal is never handed to the WHATWG URL parser: it is
+    // not a domain name, and some implementations "repair" it into a
+    // different, valid host (e.g. dropping an invalid zone identifier so
+    // "[fe80::1%25eth 0]" becomes "[fe80::1]"), which is exactly the silent
+    // rewrite this rejection is meant to prevent.
+    if (!malformedIPLiteral) {
+      canonicalizeHost(parsed, options, schemeHandler, isIP)
     }
 
     if (!schemeHandler || (schemeHandler && !schemeHandler.skipNormalize)) {
@@ -535,7 +638,12 @@ function parse (uri, opts) {
         // must not turn into live authority syntax, and "%2540" must not be
         // decoded twice into a live "@".
         if (parsed.host !== undefined && !isIP && !malformedIPLiteral) {
-          parsed.host = reescapeHostDelimiters(normalizePercentEncoding(parsed.host, true), isIP)
+          const host = normalizePercentEncoding(parsed.host, true)
+          // Resolution parses both inputs with the internal `null` scheme before
+          // the effective scheme is known. Keep raw host delimiters for that step
+          // so resolve() can reject them for domain-host schemes; the resolved
+          // authority is encoded when it is serialized.
+          parsed.host = options.scheme !== 'null' ? reescapeHostDelimiters(host, isIP) : host
         }
       }
       if (parsed.path) {
