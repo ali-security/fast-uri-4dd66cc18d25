@@ -18,20 +18,24 @@ const FORBIDDEN_DOMAIN_HOST_CHARACTER = /[\0-\x20"#/:<>?@[\\\]^`{|}\x7F]/u
 const NON_ASCII_CHARACTER = /[^\0-\x7F]/u
 
 /**
+ * RFC 3986 section 3.1 does not allow percent-encoding in a scheme, so the
+ * scheme is validated as-is and never decoded. Decoding would let inert input
+ * such as `%6Aavascript:` become a live `javascript:` scheme.
+ *
  * @param {string} scheme
  * @returns {string}
  */
-function decodeValidScheme (scheme) {
-  const decodedScheme = unescape(String(scheme))
-  if (!VALID_SCHEME.test(decodedScheme)) {
+function validateScheme (scheme) {
+  const stringScheme = String(scheme)
+  if (!VALID_SCHEME.test(stringScheme)) {
     throw new TypeError(MALFORMED_SCHEME_ERROR)
   }
-  return decodedScheme
+  return stringScheme
 }
 
 /**
- * parse() stores a scheme that decodes to a valid RFC 3986 scheme in its
- * decoded, lower-cased form and leaves any other scheme undecoded, so the
+ * parse() stores a valid RFC 3986 scheme in its lower-cased form and leaves
+ * any other scheme (including a percent-encoded one) untouched, so the
  * stored scheme alone tells whether it was rejected (an earlier authority
  * error may already occupy parsed.error).
  * @param {import('./types/index').URIComponent} parsed
@@ -263,7 +267,7 @@ function serialize (cmpts, opts) {
   const uriTokens = []
 
   if (component.scheme) {
-    component.scheme = decodeValidScheme(component.scheme)
+    component.scheme = validateScheme(component.scheme)
   }
 
   // find scheme handler
@@ -286,7 +290,7 @@ function serialize (cmpts, opts) {
 
   if (options.reference !== 'suffix' && component.scheme) {
     // Scheme handlers may replace the scheme during serialization.
-    component.scheme = decodeValidScheme(component.scheme)
+    component.scheme = validateScheme(component.scheme)
     uriTokens.push(component.scheme, ':')
   }
 
@@ -551,16 +555,16 @@ function parse (uri, opts) {
     parsed.query = matches[7]
     parsed.fragment = matches[8]
 
-    // Decode and validate the scheme up front: percent-encoding hides
-    // delimiters ("%2f%2f" -> "//") and control characters ("%0d%0a" -> CRLF)
-    // from the parser, and decoding them later, after the authority has
-    // already been resolved, lets normalization synthesize an authority or
-    // smuggle a header break into the serialized output. A scheme that does
-    // not decode to a valid RFC 3986 scheme is rejected, never rewritten.
+    // Validate the scheme up front, as-is: percent-encoding hides delimiters
+    // ("%2f%2f" -> "//") and control characters ("%0d%0a" -> CRLF) from the
+    // parser, and decoding them later, after the authority has already been
+    // resolved, lets normalization synthesize an authority or smuggle a header
+    // break into the serialized output. RFC 3986 section 3.1 does not allow
+    // percent-encoding in a scheme, so a scheme that is not a valid RFC 3986
+    // scheme is rejected, never decoded or rewritten.
     if (parsed.scheme !== undefined) {
-      const decodedScheme = unescape(parsed.scheme)
-      if (VALID_SCHEME.test(decodedScheme)) {
-        parsed.scheme = decodedScheme.toLowerCase()
+      if (VALID_SCHEME.test(parsed.scheme)) {
+        parsed.scheme = parsed.scheme.toLowerCase()
       } else {
         parsed.error = parsed.error || MALFORMED_SCHEME_ERROR
       }
