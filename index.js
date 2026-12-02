@@ -9,6 +9,8 @@ const { SCHEMES, getSchemeHandler } = require('./lib/schemes')
 // look-alikes (U+212A KELVIN SIGN, U+017F LATIN SMALL LETTER LONG S).
 const VALID_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*$/u
 const MALFORMED_SCHEME_ERROR = 'URI scheme is malformed.'
+// Thrown by recomposeAuthority() for a port that is not RFC 3986 *DIGIT.
+const MALFORMED_PORT_ERROR = 'URI port is malformed.'
 
 /**
  * @param {string} scheme
@@ -192,7 +194,8 @@ function equal (uriA, uriB, options) {
 /**
  * A component carrying a scheme that decodes to something other than a valid
  * scheme has no comparable form: fail closed (undefined) instead of letting
- * the comparison succeed on a rewritten URI.
+ * the comparison succeed on a rewritten URI. The same holds for a component
+ * whose port is not made of digits only.
  * @param {import ('./types/index').URIComponent} component
  * @param {import ('./types/index').Options} options
  * @returns {string|undefined}
@@ -201,7 +204,7 @@ function serializeComparableComponent (component, options) {
   try {
     return serialize(component, options)
   } catch (e) {
-    if (e instanceof TypeError && e.message === MALFORMED_SCHEME_ERROR) {
+    if (e instanceof TypeError && (e.message === MALFORMED_SCHEME_ERROR || e.message === MALFORMED_PORT_ERROR)) {
       return undefined
     }
     throw e
