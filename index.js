@@ -628,24 +628,25 @@ function parse (uri, opts) {
       canonicalizeHost(parsed, options, schemeHandler, isIP)
     }
 
+    // A valid IP literal is already normalized (decoding it again would turn
+    // an encoded zone byte into a different host), and a malformed one is
+    // kept as-is so it is reported rather than repaired. Otherwise only
+    // unreserved bytes are decoded, once, and any gen-delim the
+    // decoding exposes is re-escaped: "%40", "%3A", "%2F", "%3F" or "%23"
+    // must not turn into live authority syntax, and "%2540" must not be
+    // decoded twice into a live "@".
+    if (uri.indexOf('%') !== -1 && parsed.host !== undefined && !isIP && !malformedIPLiteral) {
+      // Fold reg-name case after decoding unreserved octets. The second
+      // pass only restores uppercase hex in escapes that remain encoded.
+      const host = normalizePercentEncoding(normalizePercentEncoding(parsed.host, true).toLowerCase())
+      // Resolution parses both inputs with the internal `null` scheme before
+      // the effective scheme is known. Keep raw host delimiters for that step
+      // so resolve() can reject them for domain-host schemes; the resolved
+      // authority is encoded when it is serialized.
+      parsed.host = options.scheme !== 'null' ? reescapeHostDelimiters(host, isIP) : host
+    }
+
     if (!schemeHandler || (schemeHandler && !schemeHandler.skipNormalize)) {
-      if (uri.indexOf('%') !== -1) {
-        // A valid IP literal is already normalized (decoding it again would turn
-        // an encoded zone byte into a different host), and a malformed one is
-        // kept as-is so it is reported rather than repaired. Otherwise only
-        // unreserved bytes are decoded, once, and any gen-delim the
-        // decoding exposes is re-escaped: "%40", "%3A", "%2F", "%3F" or "%23"
-        // must not turn into live authority syntax, and "%2540" must not be
-        // decoded twice into a live "@".
-        if (parsed.host !== undefined && !isIP && !malformedIPLiteral) {
-          const host = normalizePercentEncoding(parsed.host, true)
-          // Resolution parses both inputs with the internal `null` scheme before
-          // the effective scheme is known. Keep raw host delimiters for that step
-          // so resolve() can reject them for domain-host schemes; the resolved
-          // authority is encoded when it is serialized.
-          parsed.host = options.scheme !== 'null' ? reescapeHostDelimiters(host, isIP) : host
-        }
-      }
       if (parsed.path) {
         parsed.path = normalizePathEncoding(parsed.path)
       }
