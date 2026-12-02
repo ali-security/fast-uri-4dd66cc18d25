@@ -276,16 +276,16 @@ test('resolve throws on a leading-whitespace authority introducer', (t) => {
 })
 
 test('equal fails closed when decoding exposes a malformed scheme', (t) => {
-  // equal() decodes the whole string before comparing, so a percent-encoded
-  // scheme must not turn into an authority ("%2f%2f" -> "//") or a control
-  // sequence ("%0d%0a" -> CRLF) that then compares equal to a different URI,
-  // and a decoded relative reference whose new "scheme" is not a valid RFC 3986
-  // scheme must compare unequal instead of throwing.
+  // A percent-encoded scheme must not turn into an authority ("%2f%2f" -> "//")
+  // or a control sequence ("%0d%0a" -> CRLF) that then compares equal to a
+  // different URI. equal() does not decode the whole string before parsing, so
+  // an encoded ":" in a relative reference stays path data: it must neither
+  // throw nor be promoted into a (malformed) scheme that matches its decoded form.
   const relative = 'x%0d%0a%3Ay'
 
   t.plan(4)
   t.equal(fastURI.equal('%2f%2fevil.example:/pwn', '//evil.example:/pwn'), false, 'encoded scheme is not an authority')
   t.equal(fastURI.equal('%0d%0aSet-Cookie:x', '\r\nSet-Cookie:x'), false, 'encoded scheme is not CRLF')
   t.doesNotThrow(() => fastURI.equal(relative, relative), 'relative reference does not throw')
-  t.equal(fastURI.equal(relative, relative), false, 'relative reference decoding to a malformed scheme')
+  t.equal(fastURI.equal(relative, 'x\r\n:y'), false, 'relative reference is not promoted to a malformed scheme')
 })
